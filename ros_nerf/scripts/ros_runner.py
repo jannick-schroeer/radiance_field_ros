@@ -2,7 +2,7 @@
 """
 ros_runner.py
 
-This main script to run the ROS node for training a NerfStudio model online.
+This main script to run the ROS2 node for training a NerfStudio model online.
 Runs with ns-ros <method> <config> to start the node.
 """
 
@@ -20,12 +20,18 @@ from threading import Lock
 from typing import OrderedDict
 import os
 
-import actionlib
 import cv2
 import numpy as np
-import ros_numpy
-import rospy
-import tf2_ros
+import rclpy
+from rclpy.node import Node
+from rclpy.action import ActionServer
+from rclpy.qos import QoSProfile
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.parameter import Parameter
+from rclpy.time import Time
+from rclpy.logging import LoggingSeverity
+from rclpy.callback_groups import ReentrantCallbackGroup
+from tf2_ros import Buffer, TransformListener
 import torch
 import tyro
 from nerfstudio.cameras.cameras import Cameras, CameraType
@@ -48,19 +54,17 @@ from rich.progress import (BarColumn, MofNCompleteColumn, Progress, TextColumn,
 
 from sensor_msgs.msg import CompressedImage, Image, PointCloud2, PointField
 from std_msgs.msg import Float32, UInt16
+from std_srvs.srv import Empty, SetBool
 from typing_extensions import Annotated
-from std_srvs.srv import Empty, EmptyResponse, SetBool, SetBoolResponse
 
 try:
     from nerf_teleoperation_msgs.msg import NerfRenderRequestAction as Action
-    from nerf_teleoperation_msgs.msg import \
-        NerfRenderRequestFeedback as Feedback
+    from nerf_teleoperation_msgs.msg import NerfRenderRequestFeedback as Feedback
     from nerf_teleoperation_msgs.msg import NerfRenderRequestGoal as Goal
     from nerf_teleoperation_msgs.msg import NerfRenderRequestResult as Result
 except ImportError as e:
-    print("Failed to import nerf_teleoperation, did you source the catkin workspace?")
+    print("Failed to import nerf_teleoperation, did you source the colcon workspace?")
     sys.exit(1)
-
 
 import threading
 
@@ -94,71 +98,47 @@ class Modes(Enum):
 
 @dataclass
 class RunnerConfig:
-    """Configuration for running the ROS node with NerfStudio parameters."""
+    """Configuration for running the ROS2 node with NerfStudio parameters."""
 
     nerf: NerfstudioConfig
-    """NerfStudio method configuration."""
-
-    ros: Annotated[ROSConfig, tyro.conf.arg(name='')] 
-    """ROS node configuration settings."""
+    ros: Annotated[ROSConfig, tyro.conf.arg(name='')]
 
 
-@dataclass
-class RosRunner:
-    """Class to maintain the ros node and system."""
+class RosRunner(Node):
+    """Class to maintain the ROS2 node and system."""
 
-    render_resolutions: tuple = (0.4, 1.0)
-    """List of percentages to render the images at."""
-
-    _feedback: Feedback = Feedback()
-    """Feedback object for ROS action server."""
-
-    _result: Result = Result()
-    """Result object for ROS action server."""
-
-    def main(self, runner_config: RunnerConfig) -> None:
-
-        signal.signal(signal.SIGINT, self.sigint_handler)
-
-        with CONSOLE.status("[bold green] Starting ROS node..."):
-            rospy.init_node("nerf_studio_server", anonymous=True)
-
-            logging.getLogger('rosout').handlers[0] = RichHandler(
-                console=CONSOLE)
-
-        rospy.loginfo("ROS node started successfully!")
-
-        # Create action server for handling render requests
-        self._as = actionlib.SimpleActionServer(
-            "render_nerf", Action, self.execute, False)
-        self._as.start()
-
-        rospy.Service("save_transforms", Empty, self.write_json)
-        rospy.Service("set_capture", SetBool, self.set_capture)
-
-
+    def __init__(self, runner_config: RunnerConfig):
+        super().__init__("nerf_studio_server")
+        self.render_resolutions = (0.4, 1.0)
+        self._feedback = Feedback()
+        self._result = Result()
         self.training = False
         self.train_lock = Lock()
-
         self.mode = Modes.DYNAMIC
+        self.buffer = Buffer()
+        self.tf_listener = TransformListener(self.buffer, self)
+        self.callback_group = ReentrantCallbackGroup()
 
-        self.buffer = tf2_ros.Buffer()
-        tf2_ros.TransformListener(self.buffer)
+        # Publishers
+        self.step_pub = self.create_publisher(UInt16, "nerf_step", 3)§
+        self.loss_pub = self.create_publisher(Float32, "nerf_loss", 3)
 
-        # Create publishers for step and loss data during training
-        self.step_pub = rospy.Publisher(
-            "nerf_step", UInt16, queue_size=3, latch=True)
-        self.loss_pub = rospy.Publisher(
-            "nerf_loss", Float32, queue_size=3, latch=True)
+        # Services
+        self.create_service(Empty, "save_transforms", self.write_json)
+        self.create_service(SetBool, "set_capture", self.set_capture)
 
-        config = runner_config.nerf
-        self.config = config
-        ros_config = runner_config.ros
-        self.ros_config = ros_config
+        # Action Server
+        self._as = ActionServer(
+            self,
+            NerfRenderRequest,
+            "render_nerf",
+            execute_callback=self.execute,
+            callback_group=self.callback_group,
+        )
 
-        name = ros_config.update()
-        self.name = name
-
+        self.config = runner_config.nerf
+        self.ros_config = runner_config.ros
+        self.name = self.ros_config.update()
 
         datamanager = None
         if hasattr(config.pipeline.datamanager._target, "__origin__") or config.pipeline.datamanager._target == ParallelDataManager:
@@ -186,17 +166,16 @@ class RosRunner:
         config.set_timestamp()
         config.print_to_terminal()
         config.save_config()
-        rospy.loginfo(f"Loading config {name}")
+        self.get_logger().info(f"Loading config {name}")
 
         # Publish the config to ROS
         # starting with the model name to the parameter server
-        rospy.set_param("~/model_name", config.method_name)
-        rospy.set_param("~/config_name", name)
+        self.declare_parameter("model_name", config.method_name)
+        self.declare_parameter("config_name", name)
 
         # TODO: remove when this is fixed in current nerfstudio
         # for now create the folder if it doesn't exist
-        exp_path = Path('outputs') / name / \
-            config.method_name / config.timestamp
+        exp_path = Path('outputs') / name / config.method_name / config.timestamp
         exp_path.mkdir(parents=True, exist_ok=True)
 
 
@@ -287,16 +266,15 @@ class RosRunner:
             self.trainer.callbacks.append(trainer_cb)
 
             # Enter loop for some time waiting for data to be received
-            start_time = rospy.get_time()
-            timeout_sec = 1_000_000    
+            start_time = self.get_clock().now().seconds_nanoseconds()[0]
+            timeout_sec = 1_000_000
             num_imgs_start = self.train_dataset.num_start
             status = False
-            print("Waiting for data")
-            with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TimeRemainingColumn(), MofNCompleteColumn(),TextColumn("Images loaded"), console=CONSOLE) as progress:
+            self.get_logger().info("Waiting for data")
+            with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TimeRemainingColumn(), MofNCompleteColumn(), TextColumn("Images loaded"), console=CONSOLE) as progress:
                 capture_task = progress.add_task("Capturing initial data...", total=num_imgs_start)
 
-                while not rospy.is_shutdown() and rospy.get_time() - start_time < timeout_sec:
-
+                while rclpy.ok() and self.get_clock().now().seconds_nanoseconds()[0] - start_time < timeout_sec:
                     current_num_imgs = self.train_dataset.current_idx
                     progress.update(capture_task, completed=current_num_imgs)
                     if current_num_imgs >= num_imgs_start:
@@ -304,15 +282,14 @@ class RosRunner:
                         break
                     time.sleep(0.05)
 
-
             if not status:
-                rospy.logerr("No data received, shutting down")
+                self.get_logger().error("No data received, shutting down")
                 self.sigint_handler()
             else:
-                rospy.loginfo("Data received, starting training")
+                self.get_logger().info("Data received, starting training")
                 self.training = True
 
-                with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TimeRemainingColumn(), MofNCompleteColumn(),TextColumn("Images loaded"), console=CONSOLE) as progress:
+                with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TimeRemainingColumn(), MofNCompleteColumn(), TextColumn("Images loaded"), console=CONSOLE) as progress:
                     capture_task = progress.add_task("Capturing data...", total=self.train_dataset.num_images)
                     # Starts the main nerfstudio training loop
                     def start_training():
@@ -322,7 +299,7 @@ class RosRunner:
                     self.training_thread = threading.Thread(target=start_training)
                     self.training_thread.daemon = True
                     self.training_thread.start()
-                    while not rospy.is_shutdown() and self.training_thread.is_alive():
+                    while rclpy.ok() and self.training_thread.is_alive():
                         current_num_imgs = self.train_dataset.current_idx
                         progress.update(capture_task, completed=current_num_imgs)
                         if current_num_imgs >= self.train_dataset.num_images:
@@ -334,10 +311,10 @@ class RosRunner:
             self.train_dataset.run = False
             self.eval_dataset.run = False
 
-            rospy.loginfo("Training finished")
+            self.get_logger().info("Training finished")
 
         except Exception as e:
-            rospy.logerr(e)
+            self.get_logger().error(str(e))
             traceback.print_exc()
             self.sigint_handler()
         finally:
@@ -373,10 +350,10 @@ class RosRunner:
             loss_msg.data = loss
             self.loss_pub.publish(loss_msg)
 
-    def execute(self, goal: Goal) -> None:
-        """Callback for ROS action server."""
-
-        rospy.loginfo("Received render goal")
+    def execute(self, goal_handle):
+        """Callback for ROS2 action server."""
+        goal = goal_handle.request
+        self.get_logger().info("Received render goal")
 
         # Check that training has started and is not paused
         if self.training and (self.trainer.training_state == "training" or self.trainer.training_state == "completed"):
@@ -449,8 +426,7 @@ class RosRunner:
                     height = int(goal.height*res*scale)
                     width = int(goal.width*res*scale)
 
-                    rospy.loginfo(
-                        f"Render at {width}x{height}, scale {scale} res {res}")
+                    self.get_logger().info(f"Render at {width}x{height}, scale {scale} res {res}")
 
                     # Setup the cameras for rendering based on perspective or VR rendering mode
                     fl = (height/2) / goal.fov_factor
@@ -503,7 +479,7 @@ class RosRunner:
                             camera)
 
                         etime = time.time()
-                        rospy.loginfo(f"Rendered in {etime - t} at {res}%")
+                        self.get_logger().info(f"Rendered in {etime - t} at {res}%")
 
                         try:
                             # Some models don't have depth, or its named differently, but prefer expected_depth
@@ -515,8 +491,8 @@ class RosRunner:
                             depth_img_ = cv2.resize(depth_img_, (goal.width, goal.height), interpolation=cv2.INTER_NEAREST)
 
                         except Exception as e:
-                            rospy.logerr(outputs.keys())
-                            rospy.logerr(e)
+                            self.get_logger().error(outputs.keys())
+                            self.get_logger().error(str(e))
 
                         if self.mode == Modes.FOVEATED:
                             # For foveated rendering, we need to scale the image and place it in the center of the output
@@ -530,8 +506,7 @@ class RosRunner:
                             img_[:, :, :3] = cv2.resize(outputs['rgb'].cpu().numpy(
                             )[..., ::-1]*255, (goal.width, goal.height), interpolation=cv2.INTER_NEAREST)
 
-                        rospy.loginfo(
-                            f"min max depth {np.min(depth_img_)}  {np.max(depth_img_)}")
+                        self.get_logger().info(f"min max depth {np.min(depth_img_)}  {np.max(depth_img_)}")
 
                         # Scale the depth image to 0-1 for better support outside of ROS
                         depth_img_ = 1 / (depth_img_ + 1)
@@ -556,13 +531,13 @@ class RosRunner:
 
                     if self._as.is_preempt_requested():
                         self._as.set_preempted()
-                        rospy.loginfo("Render preempted")
+                        self.get_logger().info("Render preempted")
                         return
 
-                rospy.logdebug(f"Rendered in {time.time() - stime}")
+                self.get_logger().debug(f"Rendered in {time.time() - stime}")
         else:
             self._as.set_preempted()
-            rospy.loginfo("Render not possible, no training data")
+            self.get_logger().info("Render not possible, no training data")
             return
 
         # If we are in continuous mode, keep rendering until preempted
@@ -600,8 +575,7 @@ class RosRunner:
 
                     depth_img_[depth_img_ > 10000] = -1
 
-                    rospy.loginfo(
-                        f"min max depth {np.min(depth_img_)}  {np.max(depth_img_)}, state {self._as.is_active()}, preempt {self._as.is_preempt_requested()} new goal {self._as.is_new_goal_available()}")
+                    self.get_logger().info(f"min max depth {np.min(depth_img_)}  {np.max(depth_img_)}, state {self._as.is_active()}, preempt {self._as.is_preempt_requested()} new goal {self._as.is_new_goal_available()}")
 
                     depth_img_ = 1 / (depth_img_ + 1)
                     self._feedback.client_id = client_id
@@ -630,45 +604,30 @@ class RosRunner:
         self._result.render_time = time.time()-t
         self._result.resolution = res
 
-        self._as.set_succeeded(self._result)
+        goal_handle.succeed()
+        return self._result
 
-    def sigint_handler(self, sig=None, frame=None):
-        """Handles SIGINT signal and passes on to rospy."""
-        CONSOLE.print("[bold red]SIGINT received, shutting down...")
-        rospy.signal_shutdown("Keyboard interrupt")
-        sys.exit(0)
-
-    def set_seed(self, seed: int) -> None:
-        """Sets the random seed for the experiment."""
-        random.seed(seed)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-
-    def set_capture(self, req: SetBool) -> SetBoolResponse:
-        """Sets the capture state of the dataset"""
-
+    def set_capture(self, request, response):
+        """Sets the capture state of the dataset."""
         if not self.train_dataset:
-            rospy.logerr("No train dataset found")
-            return SetBoolResponse()
+            self.get_logger().error("No train dataset found")
+            return SetBool.Response(success=False)
 
-        self.train_dataset.run = req.data
-        self.eval_dataset.run = req.data
-        rospy.loginfo(f"Capturing set to {req.data}")
+        self.train_dataset.run = request.data
+        self.eval_dataset.run = request.data
+        self.get_logger().info(f"Capturing set to {request.data}")
+        return SetBool.Response(success=True)
 
-        return SetBoolResponse()
-
-    def write_json(self, req: Empty) -> EmptyResponse:
-        """Writes the current train dataset to files"""
-
+    def write_json(self, request, response):
+        """Writes the current train dataset to files."""
         if not self.train_dataset:
-            rospy.logerr("No train dataset found")
-            return EmptyResponse()
-        
+            self.get_logger().error("No train dataset found")
+            return Empty.Response()
+
         self.train_dataset.save(Path('data') / self.name / self.config.timestamp)
-        rospy.loginfo("Saved train dataset")
+        self.get_logger().info("Saved train dataset")
+        return Empty.Response()
 
-        return EmptyResponse()
-    
     def write_splat(self, req: Empty) -> EmptyResponse:
         """Writes the current splat to a file"""
 
@@ -764,10 +723,10 @@ class RosRunner:
         # 15 - f_dc_1: diffuse color 1
         # 16 - f_dc_2: diffuse color 2
         # 17 - opacity: opacity of the splat
-        
+
 
         splat = PointCloud2()
-        splat.header.stamp = rospy.Time.now()
+        splat.header.stamp = self.get_clock().now().to_msg()
         splat.header.frame_id = self.base_frame
         splat.height = 1
 
@@ -782,7 +741,6 @@ class RosRunner:
                 scales = model.scales.data.cpu().numpy().astype(np.float32)
                 quats = model.quats.data.cpu().numpy().astype(np.float32)
                 rgb = model.colors.clone().cpu().numpy().astype(np.float32)
-
 
                 count = positions.shape[0]
                 splat.width = count
@@ -813,42 +771,48 @@ class RosRunner:
                 splat.is_dense = True
                 splat.is_bigendian = False
 
-
-                rgb = rgb[..., ::-1] # BGR to RGB
-                rgb = (np.clip(rgb, 0, 1) * 255 ).astype(np.uint8)
+                rgb = rgb[..., ::-1]  # BGR to RGB
+                rgb = (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
                 a = (opacities * 255).astype(np.uint8)
 
                 rgb = np.hstack([rgb, a]).view(np.float32)
-                
-
 
                 data = np.hstack([positions, rgb, normals, colors, opacities, scales, quats])
                 splat.data = data.tobytes()
 
                 self.splat_pub.publish(splat)
 
-                rospy.logdebug(f"Published splat with {count} points")
+                self.get_logger().debug(f"Published splat with {count} points")
         except Exception as e:
-            rospy.logerr(e)
-
+            self.get_logger().error(str(e))
 
     def splat_pub_thread(self):
-        rate = rospy.Rate(self.ros_config.publish_hz)
-        while not rospy.is_shutdown():
+        rate = self.create_rate(self.ros_config.publish_hz)
+        while rclpy.ok():
             if self.training:
                 self.publish_splat()
                 rate.sleep()
                 
 
-def entrypoint():
-    """Entrypoint for running the ros node and system directly from cli."""
+def main(args=None):
+    """Entrypoint for running the ROS2 node and system directly from CLI."""
+    rclpy.init(args=args)
     tyro.extras.set_accent_color("#367ac6")
-    ros = RosRunner()
+    runner_config = tyro.cli(RunnerConfig)
+    ros_runner = RosRunner(runner_config)
 
-    # merge annotated config with rosconfig
+    executor = MultiThreadedExecutor()
+    executor.add_node(ros_runner)
 
-    ros.main(tyro.cli(RunnerConfig))
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        ros_runner.get_logger().info("Keyboard interrupt, shutting down.\n")
+    finally:
+        ros_runner.sigint_handler()
+        ros_runner.destroy_node()
+        rclpy.shutdown()
 
 
 if __name__ == "__main__":
-    entrypoint()
+    main()
