@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
-
-<package format="2">
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
   <name>nerf_teleoperation_msgs</name>
   <version>0.1.0</version>
   <description>Messages and services for Nerf ROS Package</description>
@@ -9,12 +9,20 @@
   <author email="mwilder@ethz.ch">Maximum Wilder-Smith</author>
   <maintainer email="mwilder@ethz.ch">Maximum Wilder-Smith</maintainer>
 
-  <buildtool_depend>catkin</buildtool_depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
 
   <depend>std_msgs</depend>
-  <depend>message_generation</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
-  <depend>actionlib_msgs</depend>
+  <depend>action_msgs</depend>
+
+  <exec_depend>rosidl_default_runtime</exec_depend>
+
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
 
 </package>

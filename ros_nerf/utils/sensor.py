@@ -9,14 +9,14 @@ import torch
 import numpy as np
 import cv2
 import time
-import rospy
-import ros_numpy
+import rclpy
+from ros2_numpy import numpify, msgify
 import scipy.spatial.transform as transform
+from transforms3d.euler import euler2mat
 
 from sensor_msgs.msg import Image, CameraInfo, CompressedImage
 from geometry_msgs.msg import TransformStamped
 from message_filters import ApproximateTimeSynchronizer, Subscriber
-from tf.transformations import euler_matrix
 
 from ros_nerf.data.ros_dataset import ROSDataset
 from nerfstudio.utils.rich_utils import CONSOLE
@@ -34,9 +34,14 @@ def tf_to_transform(tf_data: TransformStamped) -> torch.Tensor:
         torch.Tensor: The PyTorch transformation matrix.
 
     """
-    transform = ros_numpy.numpify(tf_data.transform)
+    transform = numpify(tf_data.transform)
 
-    out = transform @ np.array(euler_matrix(np.pi/2, 0, -np.pi/2))
+    # Create rotation matrix from euler angles
+    euler_rot = euler2mat(np.pi/2, 0, -np.pi/2)
+    euler_transform = np.eye(4)
+    euler_transform[:3, :3] = euler_rot
+    
+    out = transform @ euler_transform
     T = torch.from_numpy(out[:3, :4])
     T = T.to(dtype=torch.float32)
     return T
@@ -99,7 +104,7 @@ class Sensor():
         update_cbs (list, optional): List of update callbacks. Defaults to [].
     """
 
-    def __init__(self, name, image_topic, camera_frame, base_frame, info_topic=None, depth_topic=None, use_preset_D=False, lookup=None, blur_threshold=80, hz=1, update_cbs=[], **kwargs):
+    def __init__(self, name, image_topic, camera_frame, base_frame, info_topic=None, depth_topic=None, use_preset_D=False, lookup=None, blur_threshold=80, hz=1, update_cbs=[], node=None, **kwargs):
         self.updated = False
         self.use_preset_D = use_preset_D
         self.base_frame = base_frame
@@ -107,10 +112,16 @@ class Sensor():
         self.img_topic = image_topic
         self.depth_topic = depth_topic
         self.info_topic = info_topic
+        self.node = node  # Store reference to ROS2 node for logging
+        
         try:
-            self.last_update_t = rospy.get_rostime().to_sec()
-        except rospy.exceptions.ROSInitException as e:
-            rospy.loginfo("Node not started, assuming eval mode...")
+            if self.node:
+                self.last_update_t = self.node.get_clock().now().nanoseconds / 1e9
+            else:
+                self.last_update_t = time.time()
+        except Exception as e:
+            if self.node:
+                self.node.get_logger().info("Node not started, assuming eval mode...")
             self.last_update_t = time.time()
     
         self.blur_threshold = blur_threshold
@@ -129,8 +140,9 @@ class Sensor():
 
         self.lookup = lookup
 
-        rospy.logdebug(
-            f"Created sensor {self.name} with{'' if self.use_preset_D else 'out'} preset D, with{'out' if self.lookup is None else ''} lookup")
+        if self.node:
+            self.node.get_logger().debug(
+                f"Created sensor {self.name} with{'' if self.use_preset_D else 'out'} preset D, with{'out' if self.lookup is None else ''} lookup")
 
     def eval_check(self) -> bool:
         """
@@ -162,14 +174,17 @@ class Sensor():
             sync = ApproximateTimeSynchronizer(
                 [rgb_sub, depth_sub], queue_size=10, slop=0.1)
             sync.registerCallback(self.synced_cb)
-            rospy.loginfo(
-                f"Subscribed to {self.img_topic} and {self.depth_topic} for {self.name}")
+            if self.node:
+                self.node.get_logger().info(
+                    f"Subscribed to {self.img_topic} and {self.depth_topic} for {self.name}")
         else:
             rgb_sub.registerCallback(self.image_cb)
-            rospy.loginfo(f"Subscribed to {self.img_topic} for {self.name}")
+            if self.node:
+                self.node.get_logger().info(f"Subscribed to {self.img_topic} for {self.name}")
 
         if self.info_topic is not None:
-            rospy.Subscriber(self.info_topic, CameraInfo, self.info_cb)
+            if self.node and hasattr(self.node, 'create_subscription'):
+                self.node.create_subscription(CameraInfo, self.info_topic, self.info_cb, 10)
         else:
             self.use_preset_D = True
             self.info_cb()
@@ -185,7 +200,8 @@ class Sensor():
             return
 
         if self.use_preset_D:
-            rospy.loginfo(f"{self.name} using preset params")
+            if self.node:
+                self.node.get_logger().info(f"{self.name} using preset params")
             self.H = self.dataset.cameras[0].height
             self.W = self.dataset.cameras[0].width
             self.fx = self.dataset.cameras[0].fx
@@ -198,30 +214,31 @@ class Sensor():
         else:
             self.H = info.height
             self.W = info.width
-            self.fx = info.K[0]
-            self.fy = info.K[4]
-            self.cx = info.K[2]
-            self.cy = info.K[5]
+            self.fx = info.k[0]
+            self.fy = info.k[4]
+            self.cx = info.k[2]
+            self.cy = info.k[5]
 
             self.cam_type = type_to_ns(info.distortion_model).value
 
 
             if self.cam_type == CameraType.FISHEYE.value:
                 self.D = torch.Tensor(
-                    [info.D[0], info.D[1], info.D[2], info.D[3], 0, 0])
+                    [info.d[0], info.d[1], info.d[2], info.d[3], 0, 0])
 
             elif self.cam_type == CameraType.PERSPECTIVE.value:
                 self.D = torch.Tensor(
-                    [info.D[0], info.D[1], info.D[4], 0, info.D[2], info.D[3]])
+                    [info.d[0], info.d[1], info.d[4], 0, info.d[2], info.d[3]])
 
 
             # if we are dealing with a rectified image, we don't need distortion parameters
             if not check_type_match(self.info_topic, self.cam_type):
                 self.D = torch.Tensor([0, 0, 0, 0, 0, 0])
 
-        rospy.logdebug(
-            f"{self.name} got info {self.H}x{self.W}, camera: {self.cam_type}, D: {self.D}, fx: {self.fx}, fy: {self.fy}, cx: {self.cx}, cy: {self.cy}")
-        rospy.loginfo(f"{self.name} updated info")
+        if self.node:
+            self.node.get_logger().debug(
+                f"{self.name} got info {self.H}x{self.W}, camera: {self.cam_type}, D: {self.D}, fx: {self.fx}, fy: {self.fy}, cx: {self.cx}, cy: {self.cy}")
+            self.node.get_logger().info(f"{self.name} updated info")
 
         self.updated = True
 
@@ -247,7 +264,8 @@ class Sensor():
         if self.save_checker():
             return
         
-        rospy.loginfo(f"Got image {image.header.seq} for {self.dataset.split} dataset, {self.dataset.current_idx} / {self.dataset.num_images}")
+        if self.node:
+            self.node.get_logger().info(f"Got image {image.header.seq} for {self.dataset.split} dataset, {self.dataset.current_idx} / {self.dataset.num_images}")
 
         # self.dataset.iter_count += 1
         self.save_img(image, image.header)
@@ -288,7 +306,7 @@ class Sensor():
             elif len(img.shape) == 3:
                 img = img[:, :, ::-1].copy()
         else:
-            img = ros_numpy.numpify(image)
+            img = numpify(image)
 
         blur = cv2.Laplacian(img, cv2.CV_64F).var()
 
@@ -310,8 +328,9 @@ class Sensor():
         im_tensor = im_tensor.to(dtype=torch.float32) / 255.0
         c2w = None
         if self.lookup is not None:
-            rospy.loginfo(
-                f"{header.seq} is {'in' if header.seq in self.lookup else 'not in'} lookup")
+            if self.node:
+                self.node.get_logger().info(
+                    f"{header.seq} is {'in' if header.seq in self.lookup else 'not in'} lookup")
             if header.seq in self.lookup:
                 out = np.array(self.lookup[header.seq])
                 R1 = transform.Rotation.from_euler(
@@ -334,10 +353,11 @@ class Sensor():
         if c2w is None:
             try:
                 tf_data = self.dataset.buffer.lookup_transform(
-                    self.base_frame, self.frame, header.stamp, rospy.Duration(1))
+                    self.base_frame, self.frame, header.stamp)
             except Exception as e:
-                rospy.logerr(
-                    f"Error getting transform: {e}, {self.frame} to {self.base_frame}")
+                if self.node:
+                    self.node.get_logger().error(
+                        f"Error getting transform: {e}, {self.frame} to {self.base_frame}")
                 return False
             c2w = tf_to_transform(tf_data)
 
@@ -389,7 +409,7 @@ class Sensor():
                 rgb_image = rgb_image[:, :, ::-1].copy()
 
         else:
-            rgb_image = ros_numpy.numpify(rgb)
+            rgb_image = numpify(rgb)
 
         # process depth image
         depth_image = None
@@ -403,7 +423,7 @@ class Sensor():
                 depth_image = depth_image[:, :, ::-1].copy()
 
         else:
-            depth_image = ros_numpy.numpify(depth)
+            depth_image = numpify(depth)
 
 
         # bgr to rgb
@@ -414,7 +434,8 @@ class Sensor():
         if blur < self.blur_threshold:
             return
 
-        rospy.logdebug(f"{self.name} got image")
+        if self.node:
+            self.node.get_logger().debug(f"{self.name} got image")
 
         c2w = None
 
@@ -442,7 +463,7 @@ class Sensor():
         if c2w is None:
             try:
                 tf_data = self.dataset.buffer.lookup_transform(
-                    self.base_frame, self.frame, rgb.header.stamp, rospy.Duration(1))
+                    self.base_frame, self.frame, rgb.header.stamp)
                 c2w = tf_to_transform(tf_data)
 
                 c2w = torch.cat(
@@ -450,7 +471,8 @@ class Sensor():
                 c2w = c2w.tolist()
 
             except Exception as e:
-                rospy.logerr(e)
+                if self.node:
+                    self.node.get_logger().error(str(e))
                 return
 
         d = self.D.cpu().numpy()
@@ -515,7 +537,7 @@ class Sensor():
             elif len(img.shape) == 3:
                 img = img[:, :, ::-1].copy()
         else:
-            img = ros_numpy.numpify(msg)
+            img = numpify(msg)
 
         # bgr to rgb
         img = img[:, :, ::-1].copy()
@@ -524,7 +546,8 @@ class Sensor():
         if blur < self.blur_threshold:
             return
 
-        rospy.logdebug(f"{self.name} got image")
+        if self.node:
+            self.node.get_logger().debug(f"{self.name} got image")
 
         c2w = None
 
@@ -550,7 +573,7 @@ class Sensor():
         if c2w is None:
             try:
                 tf_data = self.dataset.buffer.lookup_transform(
-                    self.base_frame, self.frame, msg.header.stamp, rospy.Duration(1))
+                    self.base_frame, self.frame, msg.header.stamp)
                 c2w = tf_to_transform(tf_data)
 
                 # TODO: swap this to numpy/agnostic
@@ -559,7 +582,8 @@ class Sensor():
                 c2w = c2w.tolist()
 
             except Exception as e:
-                rospy.logerr(e)
+                if self.node:
+                    self.node.get_logger().error(str(e))
                 return
 
         d = self.D.cpu().numpy()
@@ -614,7 +638,10 @@ class Sensor():
             return True
 
         # If there hasnt been enough time since the last update, don't save images
-        now = rospy.get_rostime().to_sec()
+        if self.node:
+            now = self.node.get_clock().now().nanoseconds / 1e9
+        else:
+            now = time.time()
         if now - self.last_update_t < self.update_period:
             return True
 
@@ -622,8 +649,9 @@ class Sensor():
         if self.dataset.current_idx >= self.dataset.max_imgs:
             if not self.warned:
                 self.warned = True
-                rospy.logwarn(
-                    f"Reached max images {self.dataset.max_imgs} on {self.name}")
+                if self.node:
+                    self.node.get_logger().warn(
+                        f"Reached max images {self.dataset.max_imgs} on {self.name}")
             return True
 
         # Save the image and update last updated time

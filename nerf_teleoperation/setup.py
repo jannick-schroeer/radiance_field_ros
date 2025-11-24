@@ -1,14 +1,25 @@
-## ! DO NOT MANUALLY INVOKE THIS setup.py, USE CATKIN INSTEAD
+from setuptools import setup
 
-from distutils.core import setup
-if __name__ == "__main__":
-    setup()
-    exit()
+package_name = 'nerf_teleoperation'
 
-from catkin_pkg.python_setup import generate_distutils_setup
-
-d = generate_distutils_setup(
-    package_dir={'': 'src'}
+setup(
+    name=package_name,
+    version='0.1.0',
+    packages=[package_name],
+    data_files=[
+        ('share/ament_index/resource_index/packages',
+            ['resource/' + package_name]),
+        ('share/' + package_name, ['package.xml']),
+    ],
+    install_requires=['setuptools'],
+    zip_safe=True,
+    maintainer='Maximum Wilder-Smith',
+    maintainer_email='mwilder@ethz.ch',
+    description='The Nerf teleoperation meta package to compile both msg and RViz plugin plus hold launch files',
+    license='MIT',
+    tests_require=['pytest'],
+    entry_points={
+        'console_scripts': [
+        ],
+    },
 )
-
-setup(**d)

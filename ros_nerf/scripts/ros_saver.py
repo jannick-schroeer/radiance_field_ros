@@ -19,8 +19,9 @@ from pathlib import Path
 from collections import namedtuple
 
 import numpy as np
-import rospy
-import tf2_ros
+import rclpy
+from rclpy.node import Node
+from tf2_ros import Buffer, TransformListener
 import torch
 import tyro
 from message_filters import ApproximateTimeSynchronizer, Subscriber
@@ -32,7 +33,7 @@ from rich.panel import Panel
 from rich.progress import (BarColumn, MofNCompleteColumn, Progress, TextColumn,
                            TimeRemainingColumn)
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-from std_srvs.srv import Empty, EmptyResponse
+from std_srvs.srv import Empty
 from typing_extensions import Annotated
 
 from ros_nerf.utils.sensor import Sensor, type_to_ns, tf_to_transform
@@ -49,24 +50,19 @@ class SaverConfig:
     """ROS configuration settings"""
 
 
-@dataclass
-class ROSSaver:
+class ROSSaver(Node):
     """Class to create a ROS node that saves images and poses for nerfstudio training."""
 
-    def main(self, config: SaverConfig):
+    def __init__(self, config: SaverConfig):
         """Creates the ROS node to save"""
 
-        rospy.init_node("ros_saver", anonymous=True)
+        super().__init__("ros_saver")
         signal.signal(signal.SIGINT, self.shutdown)
-
-        logging.getLogger('rosout').handlers[0] = RichHandler(
-                console=CONSOLE
-                )
         
-        rospy.loginfo("ROS Saver node started")
+        self.get_logger().info("ROS Saver node started")
 
-        rospy.Service("save_transforms", Empty, self.write_json)
-        rospy.Service("toggle", Empty, self.toggle)
+        self.create_service(Empty, "save_transforms", self.write_json)
+        self.create_service(Empty, "toggle", self.toggle)
 
         # Transforms holds the data that will go into transforms.json
         # Currently only supports perspective camera model
@@ -129,8 +125,8 @@ class ROSSaver:
         # Create cameras from config file
         self.sensors = [Sensor(**s, **self.config.__dict__) for s in self.config.cameras]
 
-        self.buffer = tf2_ros.Buffer(rospy.Duration(120.0))
-        tf2_ros.TransformListener(self.buffer)
+        self.buffer = Buffer()
+        self.tf_listener = TransformListener(self.buffer, self)
 
         for sensor in self.sensors:
             sensor.dataset = self
@@ -143,69 +139,70 @@ class ROSSaver:
                 depth_sub = Subscriber(sensor.depth_topic, Image)
                 ts = ApproximateTimeSynchronizer([rgb_sub, depth_sub], 1, 0.1)
                 ts.registerCallback(sensor.save_to_file_synced)
-                rospy.loginfo(f"Subscribed to {sensor.img_topic} and {sensor.depth_topic}")
+                self.get_logger().info(f"Subscribed to {sensor.img_topic} and {sensor.depth_topic}")
             else:
                 rgb_sub.registerCallback(sensor.save_img_to_file)
-                rospy.loginfo(f"Subscribed to {sensor.img_topic} to RGB topic")
+                self.get_logger().info(f"Subscribed to {sensor.img_topic} to RGB topic")
             
             if sensor.info_topic:
-                rospy.Subscriber(sensor.info_topic, CameraInfo, sensor.info_cb)
+                self.create_subscription(CameraInfo, sensor.info_topic, sensor.info_cb, 10)
             else:
                 sensor.use_preset_D = True
                 sensor.info_cb()
-                rospy.loginfo(f"No camera info topic for {sensor.img_topic}, using default values")
+                self.get_logger().info(f"No camera info topic for {sensor.img_topic}, using default values")
                 
 
         # Wait for some data to come in and update one of the sensors
         with CONSOLE.status("[bold green] Waiting for data..."):
-            while not (rospy.is_shutdown() or any([sensor.updated for sensor in self.sensors])):
-                time.sleep(0.1)
+            while rclpy.ok() and not any([sensor.updated for sensor in self.sensors]):
+                rclpy.spin_once(self, timeout_sec=0.1)
 
         # Display the progress of loading in new data
         with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TimeRemainingColumn(), MofNCompleteColumn(),TextColumn("Images loaded"), console=CONSOLE) as progress:
             capture_task = progress.add_task("Capturing data...", total=self.max_imgs)
-            while not rospy.is_shutdown():
+            while rclpy.ok():
             
                 progress.update(capture_task, completed=len(self.transforms["frames"]), description="Capturing data..." if self.run else "Paused")
                 if len(self.transforms["frames"]) >= self.max_imgs:
-                    rospy.loginfo("Reached max number of images")
+                    self.get_logger().info("Reached max number of images")
                     self.shutdown()                    
-                time.sleep(0.1)
+                rclpy.spin_once(self, timeout_sec=0.1)
 
 
     def shutdown(self, sig=None, frame=None):
         """Shutdown handler"""
-        rospy.loginfo("Shutting down ROS Saver node...")
-        self.write_json()
+        self.get_logger().info("Shutting down ROS Saver node...")
+        self.write_json(None, None)
 
         # Display the command to train on the data using ns-train and nerfacto
         relative_path = Path(os.path.relpath(self.output_path, Path.cwd()))
         panel_content = Panel(Align(f"ns-train {'depth-' if self.depth else ''}nerfacto nerfstudio-data --orientation-method none --data {relative_path}", "center"), title="Training Command", box=box.ROUNDED, border_style="bold", padding=(1,2))
         CONSOLE.print(panel_content)
 
+        rclpy.shutdown()
         sys.exit(0)
 
 
-    def write_json(self, _ = None):
+    def write_json(self, request, response):
         """Writes the transforms to a json file"""
-        rospy.loginfo(f"Writing transforms {' with' if self.depth else ' without'} depth")
+        self.get_logger().info(f"Writing transforms {' with' if self.depth else ' without'} depth")
         self.run = False
 
         with open(f'{self.output_path}/transforms.json','w') as f:
             out = self.transforms
             f.write(json.dumps(out,indent=4))
         
-        rospy.loginfo(f"Saved to {self.output_path}")
+        self.get_logger().info(f"Saved to {self.output_path}")
 
-        resp = EmptyResponse()
-        return resp
+        if response is not None:
+            return response
+        return Empty.Response()
 
-    def toggle(self, _ = None):
+    def toggle(self, request, response):
         """Toggles the node on or off"""
         self.run = not self.run
-        rospy.loginfo("Running..." if self.run else "Stopping...")
-        resp = EmptyResponse()
-        return resp
+        self.get_logger().info("Running..." if self.run else "Stopping...")
+        return response
 
     def make_dirs(self):
         """Creates the output directories"""
@@ -217,12 +214,23 @@ class ROSSaver:
         if self.depth:
             (self.output_path / "depth").mkdir(parents=True, exist_ok=True)
 
-def entrypoint():
+def entrypoint(args=None):
     """Entrypoint for tyro"""
+    rclpy.init(args=args)
     tyro.extras.set_accent_color("#367ac6")
     
     # TODO: use ros_runner sensor config
-    ROSSaver().main(tyro.cli(SaverConfig))
+    config = tyro.cli(SaverConfig)
+    saver = ROSSaver(config)
+    
+    try:
+        rclpy.spin(saver)
+    except KeyboardInterrupt:
+        saver.get_logger().info("Keyboard interrupt, shutting down.\n")
+    finally:
+        saver.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

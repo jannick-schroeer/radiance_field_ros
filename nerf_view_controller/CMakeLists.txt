@@ -1,104 +1,114 @@
-# Minimum cmake version
-cmake_minimum_required(VERSION 3.0.2)
-
-# Create the project
+cmake_minimum_required(VERSION 3.8)
 project(nerf_view_controller)
 
-# Load RViz and check version compile options
-find_package(catkin REQUIRED 
-    COMPONENTS 
-    jsk_rviz_plugins
-    rviz
-    nerf_teleoperation_msgs
-)
-
-set(CMAKE_AUTOMOC ON)
-
-find_package(OpenCV REQUIRED)
-
-include_directories(${catkin_INCLUDE_DIRS})
-link_directories(${catkin_LIBRARY_DIRS})
-
-if(rviz_QT_VERSION VERSION_LESS "5")
-    message(STATUS "Using Qt4 based on the rviz_QT_VERSION: ${rviz_QT_VERSION}")
-    find_package(Qt4 ${rviz_QT_VERSION} EXACT REQUIRED QtCore QtGui)
-    include(${QT_USE_FILE})
-else()
-    message(STATUS "Using Qt5 based on the rviz_QT_VERSION: ${rviz_QT_VERSION}")
-    find_package(Qt5 ${rviz_QT_VERSION} EXACT REQUIRED Core Widgets)
-    set(QT_LIBRARIES Qt5::Widgets)
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-include_directories(${QT_INCLUDE_DIR})
+# find dependencies
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nerf_teleoperation_msgs REQUIRED)
+find_package(rviz_common REQUIRED)
+find_package(rviz_rendering REQUIRED)
+find_package(rviz_default_plugins REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(cv_bridge REQUIRED)
+find_package(image_transport REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(OpenCV REQUIRED)
+
+# Qt5
+find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
+set(QT_LIBRARIES Qt5::Widgets)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_INCLUDE_CURRENT_DIR ON)
+
 add_definitions(-DQT_NO_KEYWORDS)
 
 
-set(${PROJECT_NAME}_SRCS
-    src/${PROJECT_NAME}/nerf_cam.cpp
-)
-
-set(${PROJECT_NAME}_HDRS
+set(HEADERS
     include/${PROJECT_NAME}/nerf_cam.hpp
 )
 
-set(${PROJECT_NAME}_INCLUDE_DIRECTORIES
-    include
-    ${CMAKE_CURRENT_BINARY_DIR}
+set(SOURCES
+    src/${PROJECT_NAME}/nerf_cam.cpp
 )
-
-catkin_package(
-    INCLUDE_DIRS
-    include
-    LIBRARIES
-    ${PROJECT_NAME}
-    CATKIN_DEPENDS 
-    rviz
-    nerf_teleoperation_msgs
-)
-
-add_definitions("-D${PROJECT_NAME}_VERSION=\"${${PROJECT_NAME}_VERSION}\"")
 
 include_directories(
-    ${${PROJECT_NAME}_INCLUDE_DIRECTORIES}
-    ${catkin_INCLUDE_DIRS}
-    ${OpenCV_INCLUDE_DIRS}
     include
+    ${OpenCV_INCLUDE_DIRS}
 )
 
-add_library(
-    ${PROJECT_NAME}
-    ${${PROJECT_NAME}_SRCS}
-    ${${PROJECT_NAME}_HDRS}
+add_library(${PROJECT_NAME} SHARED
+    ${SOURCES}
+    ${HEADERS}
 )
 
-
-add_dependencies(
-    ${PROJECT_NAME}
-    ${catkin_EXPORTED_TARGETS}
+ament_target_dependencies(${PROJECT_NAME}
+    rclcpp
+    rclcpp_action
+    std_msgs
+    geometry_msgs
+    sensor_msgs
+    nerf_teleoperation_msgs
+    rviz_common
+    rviz_rendering
+    rviz_default_plugins
+    pluginlib
+    cv_bridge
+    image_transport
+    tf2_ros
 )
 
-target_link_libraries(
-    ${PROJECT_NAME}
+target_link_libraries(${PROJECT_NAME}
     ${QT_LIBRARIES}
-    ${catkin_LIBRARIES}
+    ${OpenCV_LIBRARIES}
+)
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE "RVIZ_DEFAULT_PLUGINS_BUILDING_LIBRARY")
+
+pluginlib_export_plugin_description_file(rviz_common plugin_description.xml)
+
+install(
+    TARGETS ${PROJECT_NAME}
+    EXPORT ${PROJECT_NAME}
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
 )
 
 install(
-    FILES
-    plugin_description.xml
-    DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
+    DIRECTORY include/
+    DESTINATION include
 )
 
 install(
-    TARGETS
-    ${PROJECT_NAME}
-    ARCHIVE DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
-    LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
-    RUNTIME DESTINATION ${CATKIN_GLOBAL_BIN_DESTINATION}
+    FILES plugin_description.xml
+    DESTINATION share/${PROJECT_NAME}
 )
 
-install(
-    DIRECTORY
-    include/${PROJECT_NAME}/
-    DESTINATION ${CATKIN_PACKAGE_INCLUDE_DESTINATION}
+ament_export_include_directories(include)
+ament_export_targets(${PROJECT_NAME} HAS_LIBRARY_TARGET)
+ament_export_dependencies(
+    rclcpp
+    rclcpp_action
+    std_msgs
+    geometry_msgs
+    sensor_msgs
+    nerf_teleoperation_msgs
+    rviz_common
+    rviz_rendering
+    rviz_default_plugins
+    pluginlib
+    cv_bridge
+    image_transport
+    tf2_ros
 )
+
+ament_package()

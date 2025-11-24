@@ -34,6 +34,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from tf2_ros import Buffer, TransformListener
 import torch
 import tyro
+from ros2_numpy import numpify, msgify
 from nerfstudio.cameras.cameras import Cameras, CameraType
 from nerfstudio.scripts.exporter import ExportGaussianSplat
 from nerfstudio.data.datamanagers.base_datamanager import VanillaDataManager
@@ -58,10 +59,12 @@ from std_srvs.srv import Empty, SetBool
 from typing_extensions import Annotated
 
 try:
-    from nerf_teleoperation_msgs.msg import NerfRenderRequestAction as Action
-    from nerf_teleoperation_msgs.msg import NerfRenderRequestFeedback as Feedback
-    from nerf_teleoperation_msgs.msg import NerfRenderRequestGoal as Goal
-    from nerf_teleoperation_msgs.msg import NerfRenderRequestResult as Result
+    from nerf_teleoperation_msgs.action import NerfRenderRequest
+    from nerf_teleoperation_msgs.action._nerf_render_request import (
+        NerfRenderRequest_Feedback as Feedback,
+        NerfRenderRequest_Goal as Goal,
+        NerfRenderRequest_Result as Result
+    )
 except ImportError as e:
     print("Failed to import nerf_teleoperation, did you source the colcon workspace?")
     sys.exit(1)
@@ -120,7 +123,7 @@ class RosRunner(Node):
         self.callback_group = ReentrantCallbackGroup()
 
         # Publishers
-        self.step_pub = self.create_publisher(UInt16, "nerf_step", 3)§
+        self.step_pub = self.create_publisher(UInt16, "nerf_step", 3)
         self.loss_pub = self.create_publisher(Float32, "nerf_loss", 3)
 
         # Services
@@ -141,19 +144,19 @@ class RosRunner(Node):
         self.name = self.ros_config.update()
 
         datamanager = None
-        if hasattr(config.pipeline.datamanager._target, "__origin__") or config.pipeline.datamanager._target == ParallelDataManager:
+        if hasattr(self.config.pipeline.datamanager._target, "__origin__") or self.config.pipeline.datamanager._target == ParallelDataManager:
             # Currently doesnt support the parallel datamanager so we swap it to a vanilla one
 
-            config.pipeline.datamanager._target = VanillaDataManager[ROSDataset]
+            self.config.pipeline.datamanager._target = VanillaDataManager[ROSDataset]
             datamanager = 'vanilla'
         else:                   
-            config.pipeline.datamanager._target = FullImageDatamanager[ROSDataset]
+            self.config.pipeline.datamanager._target = FullImageDatamanager[ROSDataset]
             datamanager = 'full'
 
-        config.pipeline.datamanager.dataparser = ROSDataParserConfig()
+        self.config.pipeline.datamanager.dataparser = ROSDataParserConfig()
 
         # Pass the setup ROS config to the dataparser for linking
-        config.pipeline.datamanager.dataparser.config = ros_config
+        self.config.pipeline.datamanager.dataparser.config = self.ros_config
 
         # Create callback to run every 2 training iterations
         trainer_cb = TrainingCallback(where_to_run=[TrainingCallbackLocation.BEFORE_TRAIN_ITERATION],
@@ -161,26 +164,26 @@ class RosRunner(Node):
                                       update_every_num_iters=2)
 
         # Display config settings
-        ros_config.print_to_terminal()
-        config.experiment_name = name
-        config.set_timestamp()
-        config.print_to_terminal()
-        config.save_config()
-        self.get_logger().info(f"Loading config {name}")
+        self.ros_config.print_to_terminal()
+        self.config.experiment_name = self.name
+        self.config.set_timestamp()
+        self.config.print_to_terminal()
+        self.config.save_config()
+        self.get_logger().info(f"Loading config {self.name}")
 
         # Publish the config to ROS
         # starting with the model name to the parameter server
-        self.declare_parameter("model_name", config.method_name)
-        self.declare_parameter("config_name", name)
+        self.declare_parameter("model_name", self.config.method_name)
+        self.declare_parameter("config_name", self.name)
 
         # TODO: remove when this is fixed in current nerfstudio
         # for now create the folder if it doesn't exist
-        exp_path = Path('outputs') / name / config.method_name / config.timestamp
+        exp_path = Path('outputs') / self.name / self.config.method_name / self.config.timestamp
         exp_path.mkdir(parents=True, exist_ok=True)
 
 
         try:
-            self.set_seed(config.machine.seed)
+            self.set_seed(self.config.machine.seed)
 
             # Create trainer using setup factory
             self.trainer = config.setup(local_rank=0, world_size=1)
@@ -243,14 +246,13 @@ class RosRunner(Node):
             
 
             # if we are running a splat model, add service call to save the splat
-            if "splat" in config.method_name:
-                rospy.Service("save_splat", Empty, self.write_splat)
+            if "splat" in self.config.method_name:
+                self.create_service(Empty, "save_splat", self.write_splat)
 
                 # also check if we are supposed to publish the splat and if so create a publisher
-                if ros_config.publish_hz > 0:
-                    rospy.loginfo(f"Publishing splat at {ros_config.publish_hz} Hz to /splat")
-                    self.splat_pub = rospy.Publisher(
-                        "splat", PointCloud2, queue_size=1)
+                if self.ros_config.publish_hz > 0:
+                    self.get_logger().info(f"Publishing splat at {self.ros_config.publish_hz} Hz to /splat")
+                    self.splat_pub = self.create_publisher(PointCloud2, "splat", 1)
                     
                     splat_thread = threading.Thread(target=self.splat_pub_thread)
                     splat_thread.daemon = True
@@ -318,7 +320,23 @@ class RosRunner(Node):
             traceback.print_exc()
             self.sigint_handler()
         finally:
-            profiler.flush_profiler(config.logging)
+            profiler.flush_profiler(self.config.logging)
+
+    def set_seed(self, seed: int) -> None:
+        """Set random seed for reproducibility."""
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+
+    def sigint_handler(self, sig=None, frame=None):
+        """Handle SIGINT signal for graceful shutdown."""
+        self.get_logger().info("Shutting down...")
+        if hasattr(self, 'trainer'):
+            self.trainer.save_checkpoint()
+        rclpy.shutdown()
+        sys.exit(0)
 
     def training_cb(self, step: int) -> None:
         """Callback to run before each training iteration."""
@@ -343,7 +361,7 @@ class RosRunner(Node):
 
             # Unstable training, such as with incorrect intrinsics, can cause NaN loss and an all black render
             if np.isnan(loss):
-                rospy.logerr("Loss is nan!!")
+                self.get_logger().error("Loss is nan!!")
                 loss = 0
                 # self.sigint_handler()
 
@@ -362,12 +380,17 @@ class RosRunner(Node):
 
             # Convert the camera pose to transform matrix
             pose_msg = goal.pose
-            pose = ros_numpy.numpify(pose_msg)
+            pose = numpify(pose_msg)
 
             # Get the transform from the base frame to the camera frame
-            tf = self.buffer.lookup_transform(
-                self.base_frame, goal.frame_id, rospy.Time(0), rospy.Duration(1.0))
-            tf = ros_numpy.numpify(tf.transform)
+            try:
+                tf = self.buffer.lookup_transform(
+                    self.base_frame, goal.frame_id, Time(seconds=0))
+                tf = numpify(tf.transform)
+            except Exception as e:
+                self.get_logger().error(f"Failed to get transform: {e}")
+                goal_handle.abort()
+                return self._result
 
             base_pose = tf@pose
 
@@ -382,7 +405,7 @@ class RosRunner(Node):
             c2w = c2w.to(dtype=torch.float32)
 
             dtime = time.time() - stime
-            rospy.logdebug(f"Time to get pose: {dtime}", style="bold green")
+            self.get_logger().debug(f"Time to get pose: {dtime}")
 
             img_ = np.zeros((goal.height, goal.width, 4), dtype=np.uint8)
             self.mode = Modes(goal.mode)
@@ -394,7 +417,7 @@ class RosRunner(Node):
 
                 # Set the render bounding box if included in the goal
                 if goal.box_size > 0:
-                    rospy.loginfo("Cropping to box size: %s" % goal.box_size)
+                    self.get_logger().info("Cropping to box size: %s" % goal.box_size)
 
                     crop_min = torch.tensor(
                         [-1000, -1000, -goal.box_size], dtype=torch.float32)
@@ -519,9 +542,9 @@ class RosRunner(Node):
 
                         # Send feeback at the lower resolutions
                         self._feedback.rgb_image = compressed_msg
-                        self._feedback.depth_image = ros_numpy.msgify(
+                        self._feedback.depth_image = msgify(
                             Image, depth_img_, encoding="32FC1")
-                        self._as.publish_feedback(self._feedback)
+                        goal_handle.publish_feedback(self._feedback)
 
                         CONSOLE.print(
                             f"Published feedback in {time.time() - etime}", style="bold green")
@@ -529,25 +552,29 @@ class RosRunner(Node):
                     # Resume training
                     self.trainer.pipeline.model.train()
 
-                    if self._as.is_preempt_requested():
-                        self._as.set_preempted()
-                        self.get_logger().info("Render preempted")
-                        return
+                    if goal_handle.is_cancel_requested:
+                        goal_handle.canceled()
+                        self.get_logger().info("Render canceled")
+                        return self._result
 
                 self.get_logger().debug(f"Rendered in {time.time() - stime}")
         else:
-            self._as.set_preempted()
+            goal_handle.abort()
             self.get_logger().info("Render not possible, no training data")
-            return
+            return self._result
 
         # If we are in continuous mode, keep rendering until preempted
         if self.mode == Modes.CONTINUOUS:
             with torch.no_grad():
-                while not self._as.is_preempt_requested() and not rospy.is_shutdown() and self._as.is_active():
+                while rclpy.ok() and goal_handle.is_active:
 
-                    tf = self.buffer.lookup_transform(
-                        self.base_frame, goal.frame_id, rospy.Time(0), rospy.Duration(1.0))
-                    tf = ros_numpy.numpify(tf.transform)
+                    try:
+                        tf = self.buffer.lookup_transform(
+                            self.base_frame, goal.frame_id, Time(seconds=0))
+                        tf = numpify(tf.transform)
+                    except Exception as e:
+                        self.get_logger().error(f"Failed to get transform: {e}")
+                        break
 
                     base_pose = tf@pose
 
@@ -586,19 +613,19 @@ class RosRunner(Node):
 
                     # Publish the continuous feedback
                     self._feedback.rgb_image = compressed_msg
-                    self._feedback.depth_image = ros_numpy.msgify(
+                    self._feedback.depth_image = msgify(
                         Image, depth_img_, encoding="32FC1")
-                    self._as.publish_feedback(self._feedback)
+                    goal_handle.publish_feedback(self._feedback)
 
-            self._as.set_preempted()
-            rospy.loginfo("Render preempted")
-            return
+            goal_handle.abort()
+            self.get_logger().info("Render preempted")
+            return self._result
 
         compressed_msg.data = cv2.imencode('.jpg', img_)[1].tostring()
 
         # Publish the final result
         self._result.rgb_image = compressed_msg
-        self._result.depth_image = ros_numpy.msgify(
+        self._result.depth_image = msgify(
             Image, depth_img_, encoding="32FC1")
         self._result.client_id = client_id
         self._result.render_time = time.time()-t
@@ -628,12 +655,12 @@ class RosRunner(Node):
         self.get_logger().info("Saved train dataset")
         return Empty.Response()
 
-    def write_splat(self, req: Empty) -> EmptyResponse:
+    def write_splat(self, request, response):
         """Writes the current splat to a file"""
 
         if not self.train_dataset:
-            rospy.logerr("No train dataset found")
-            return EmptyResponse()
+            self.get_logger().error("No train dataset found")
+            return response
 
         model = self.trainer.pipeline.model
 
@@ -700,7 +727,7 @@ class RosRunner(Node):
         
         CONSOLE.print(f"Saved splat to {filename}")
         
-        return EmptyResponse()
+        return response
     
     def publish_splat(self):
         # Publishing the splat as a PointCloud2 message

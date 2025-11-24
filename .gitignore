@@ -4,8 +4,9 @@ outputs/
 # Nerf exports
 exports/
 
-# vscode
+# IDEs
 .vscode/
+.idea/
 
 # Build artifacts
 build/

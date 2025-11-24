@@ -16,8 +16,6 @@ from nerfstudio.data.datasets.base_dataset import InputDataset
 from nerfstudio.data.utils.dataloaders import EvalDataloader
 from ros_nerf.data.ros_dataset import ROSDataset
 
-import rospy
-
 class ROSDataloader(DataLoader):
 
     dataset: ROSDataset
@@ -118,7 +116,7 @@ class ROSEvalDataLoader(EvalDataloader):
                 try:
                     idx = self.input_dataset.ros_to_nerf[idx]
                 except:
-                    rospy.logerr(f"Index {idx} not found in saved images!")
+                    CONSOLE.print(f"[red]Index {idx} not found in saved images!")
                     return None
             camera, batch = self.get_camera(idx)
             self.count += 1

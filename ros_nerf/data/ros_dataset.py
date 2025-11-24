@@ -5,8 +5,8 @@ from typing_extensions import Literal
 
 from nerfstudio.data.dataparsers.base_dataparser import DataparserOutputs
 from nerfstudio.data.datasets.base_dataset import InputDataset
-import rospy
-import tf2_ros
+import rclpy
+from tf2_ros import Buffer, TransformListener
 from pathlib import Path
 import os
 import json
@@ -25,8 +25,11 @@ class ROSDataset(InputDataset):
         self,
         dataparser_outputs: DataparserOutputs,
         scale_factor: float = 1.0,
+        node=None,
     ):
-        rospy.loginfo("ROS Dataset init")
+        self.node = node
+        if self.node:
+            self.node.get_logger().info("ROS Dataset init")
         super().__init__(dataparser_outputs, scale_factor)
 
         assert (
@@ -41,8 +44,8 @@ class ROSDataset(InputDataset):
         # self.cameras = self.cameras.to("cuda:0")
         self.ray_cameras = None
 
-        if self.use_depth:
-            rospy.loginfo("Depth model used")
+        if self.use_depth and self.node:
+            self.node.get_logger().info("Depth model used")
 
         self.sensors = self.metadata["sensors"]
         self.base_frame = self.metadata["base_frame"]
@@ -67,11 +70,12 @@ class ROSDataset(InputDataset):
         self.split = self.metadata["split"]
         self.validation_factor = self.metadata["validation_factor"]
 
-        self.buffer = tf2_ros.Buffer(rospy.Duration(120.0))
-        self.listener = tf2_ros.TransformListener(self.buffer)
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, self.node) if self.node else None
 
         # Setup and subscribe each camera in the sensor list
         for sensor in self.sensors:
+            sensor.node = self.node  # Pass node reference to sensors
             sensor.setup(self)
 
 
@@ -116,7 +120,8 @@ class ROSDataset(InputDataset):
                 getattr(self.cameras, key)[camera_idx] = value
                 getattr(self.ray_cameras, key)[camera_idx] = value
             else:
-                rospy.logwarn(f"Key {key} not found in camera dict")
+                if self.node:
+                    self.node.get_logger().warn(f"Key {key} not found in camera dict")
 
     def get_indices(self):
         """ Overrides the functions in traditional datamanagers which randomly sample indices and instead randomly samples up to current_idx """

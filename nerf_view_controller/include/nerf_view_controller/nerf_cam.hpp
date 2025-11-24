@@ -1,111 +1,74 @@
-#ifndef JSK_RVIZ_PLUGINS_TABLET_VIEW_CONTROLLER_H_
-#define JSK_RVIZ_PLUGINS_TABLET_VIEW_CONTROLLER_H_
+#ifndef NERF_VIEW_CONTROLLER_H_
+#define NERF_VIEW_CONTROLLER_H_
 
 #ifndef Q_MOC_RUN
-#include <rviz/default_plugin/view_controllers/orbit_view_controller.h>
-#include <rviz/properties/float_property.h>
-#include <rviz/properties/int_property.h>
-#include <rviz/properties/enum_property.h>
-#include <rviz/properties/vector_property.h>
-#include <rviz/properties/bool_property.h>
-#include <rviz/properties/tf_frame_property.h>
-#include <rviz/properties/editable_enum_property.h>
-#include <rviz/properties/ros_topic_property.h>
+#include <rviz_default_plugins/view_controllers/orbit/orbit_view_controller.hpp>
+#include <rviz_common/properties/float_property.hpp>
+#include <rviz_common/properties/int_property.hpp>
+#include <rviz_common/properties/enum_property.hpp>
+#include <rviz_common/properties/vector_property.hpp>
+#include <rviz_common/properties/bool_property.hpp>
+#include <rviz_common/properties/tf_frame_property.hpp>
+#include <rviz_common/properties/editable_enum_property.hpp>
+#include <rviz_common/properties/ros_topic_property.hpp>
+#include <rviz_common/render_panel.hpp>
+#include <rviz_common/view_manager.hpp>
+#include <rviz_common/display_context.hpp>
+#include <rviz_common/viewport_mouse_event.hpp>
+#include <rviz_common/frame_manager_iface.hpp>
 
-#include <rviz/render_panel.h>
-#include <rviz/view_manager.h>
-#include <rviz/ogre_helpers/render_widget.h>
-#include "rviz/load_resource.h"
-#include "rviz/uniform_string_stream.h"
-#include "rviz/display_context.h"
-#include "rviz/viewport_mouse_event.h"
-#include "rviz/frame_manager.h"
-#include "rviz/geometry.h"
-#include "rviz/ogre_helpers/shape.h"
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
 
-#include <ros/subscriber.h>
-#include <ros/ros.h>
+#include <OgreVector3.h>
+#include <OgreQuaternion.h>
+#include <OgreViewport.h>
+#include <OgreSceneNode.h>
+#include <OgreSceneManager.h>
+#include <OgreCamera.h>
+#include <OgreRenderWindow.h>
 
-#include <OGRE/OgreVector3.h>
-#include <OGRE/OgreQuaternion.h>
-#include <OGRE/OgreViewport.h>
-#include <OGRE/OgreQuaternion.h>
-#include <OGRE/OgreSceneNode.h>
-#include <OGRE/OgreSceneManager.h>
-#include <OGRE/OgreCamera.h>
-#include <OGRE/OgreRenderWindow.h>
-#include <RenderSystems/GL/OgreGLDepthBuffer.h>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+#include <geometry_msgs/msg/point_stamped.hpp>
+#include <geometry_msgs/msg/pose.hpp>
+#include <std_msgs/msg/u_int16.hpp>
+#include <std_msgs/msg/float32.hpp>
 
-#include <jsk_rviz_plugins/overlay_image_display.h>
-#include <jsk_rviz_plugins/overlay_utils.h>
-#include <jsk_rviz_plugins/image_transport_hints_property.h>
-
-#include <sensor_msgs/Image.h>
-#include <sensor_msgs/image_encodings.h>
-#include <geometry_msgs/PointStamped.h>
-#include <geometry_msgs/Pose.h>
-#include <std_msgs/UInt16.h>
-#include <std_msgs/Float32.h>
-
-#include <image_transport/image_transport.h>
+#include <image_transport/image_transport.hpp>
 #include <cv_bridge/cv_bridge.h>
 #include <tf2_ros/transform_listener.h>
 
-#include <actionlib/client/simple_action_client.h>
-#include <actionlib/client/terminal_state.h>
-#include <nerf_teleoperation_msgs/NerfRenderRequestAction.h>
+#include <nerf_teleoperation_msgs/action/nerf_render_request.hpp>
 
 #include <random>
 #include <math.h>
 
 #endif
 
-namespace rviz
-{
-  class SceneNode;
-  class Shape;
-  class BoolProperty;
-  class FloatProperty;
-  class VectorProperty;
-  class QuaternionProperty;
-  class TfFrameProperty;
-  class EditableEnumProperty;
-  class EnumProperty;
-  class RosTopicProperty;
-  class IntProperty;
-  class StringProperty;
-}
-
-namespace jsk_rviz_plugins
-{
-  class OverlayImageDisplay;
-}
-
 namespace nerf_view_controller
 {
 
   /** @brief An un-constrained "flying" camera, specified by an eye point, focus point, and up vector. */
-  class NerfViewController : public rviz::OrbitViewController
+  class NerfViewController : public rviz_default_plugins::view_controllers::OrbitViewController
   {
     Q_OBJECT
   public:
-    actionlib::SimpleActionClient<nerf_teleoperation_msgs::NerfRenderRequestAction> action_client_;
+    using RenderAction = nerf_teleoperation_msgs::action::NerfRenderRequest;
+    using GoalHandleRender = rclcpp_action::ClientGoalHandle<RenderAction>;
+    
+    rclcpp_action::Client<RenderAction>::SharedPtr action_client_;
 
     NerfViewController();
-    // virtual ~NerfViewController();
+    ~NerfViewController() override = default;
 
     /** @brief Do subclass-specific initialization.  Called by
      * ViewController::initialize after context_ and camera_ are set.
      *
      * This version sets up the attached_scene_node, focus shape, and subscribers. */
-    virtual void onInitialize();
+    void onInitialize() override;
 
-    /** @brief called by activate().
-     *
-     * This version calls updateAttachedSceneNode(). */
-    // virtual void onActivate();
-
-    virtual void handleMouseEvent(rviz::ViewportMouseEvent &evt);
+    void handleMouseEvent(rviz_common::ViewportMouseEvent &evt) override;
 
     /** @brief Configure the settings of this view controller to give,
      * as much as possible, a similar view as that given by the
@@ -125,49 +88,40 @@ namespace nerf_view_controller
   protected Q_SLOTS:
 
     /** @brief Called when the render mode property is changed */
-    virtual void onRenderModePropertyChanged();
+    void onRenderModePropertyChanged();
 
     /** @brief Called when the depth mode property is changed */
-    virtual void onDepthModePropertyChanged();
+    void onDepthModePropertyChanged();
 
   protected: // methods
     /** @brief Called at 30Hz by ViewManager::update() while this view
      * is active. Override with code that needs to run repeatedly. */
-    virtual void update(float dt, float ros_dt);
+    void update(float dt, float ros_dt) override;
 
     void updateRender(float resolution, const cv_bridge::CvImagePtr rgb, const cv_bridge::CvImagePtr depth);
 
-    void resultCb(const actionlib::SimpleClientGoalState &state,
-                  const nerf_teleoperation_msgs::NerfRenderRequestResultConstPtr &result);
-
-    void feedbackCb(const nerf_teleoperation_msgs::NerfRenderRequestFeedbackConstPtr &feedback);
-
-    void activeCb();
+    void resultCallback(const GoalHandleRender::WrappedResult &result);
+    void feedbackCallback(GoalHandleRender::SharedPtr, const std::shared_ptr<const RenderAction::Feedback> feedback);
+    void goalResponseCallback(const GoalHandleRender::SharedPtr &goal_handle);
 
     void publishCurrentPlacement();
 
-    void epochCallback(const std_msgs::UInt16::ConstPtr &msg);
-    void lossCallback(const std_msgs::Float32::ConstPtr &msg);
+    void epochCallback(const std_msgs::msg::UInt16::SharedPtr msg);
+    void lossCallback(const std_msgs::msg::Float32::SharedPtr msg);
 
     // protected Q_SLOTS:
 
     // void updateTopic();
 
   protected: // members
-    ros::NodeHandle nh_;
-    rviz::RosTopicProperty *update_topic_property_;
-    jsk_rviz_plugins::ImageTransportHintsProperty *transport_hint_property_;
-    jsk_rviz_plugins::OverlayObject::Ptr overlay_;
-    ros::Subscriber epoch_sub_;
-    ros::Subscriber loss_sub_;
+    rclcpp::Node::SharedPtr rviz_ros_node_;
+    rclcpp::Subscription<std_msgs::msg::UInt16>::SharedPtr epoch_sub_;
+    rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr loss_sub_;
 
-#if ROS_VERSION_MINIMUM(1, 12, 0)
     std::shared_ptr<image_transport::ImageTransport> it_;
-#else
-    boost::shared_ptr<image_transport::ImageTransport> it_;
-#endif
+    image_transport::Publisher depth_publisher_;
 
-    boost::mutex mat_mutex_;
+    std::mutex mat_mutex_;
 
     bool require_update_;
     cv::Mat mat_;
@@ -183,22 +137,19 @@ namespace nerf_view_controller
     std::string model_name_;
     int32_t client_id_;
 
-    rviz::StringProperty *version_property_;
-
-    rviz::FloatProperty *alpha_property_;
-    rviz::FloatProperty *box_size_;
-    rviz::FloatProperty *resolution_scale_;
-    rviz::FloatProperty *current_resolution_;
-
-    rviz::FloatProperty *training_loss_property_;
-    rviz::IntProperty *epoch_property_;
-    rviz::StringProperty *model_name_property_;
-    rviz::EnumProperty *render_mode_property_;
-    rviz::EnumProperty *depth_mode_property_;
-
-    image_transport::Publisher depth_publisher_;
+    rviz_common::properties::StringProperty *version_property_;
+    rviz_common::properties::FloatProperty *alpha_property_;
+    rviz_common::properties::FloatProperty *box_size_;
+    rviz_common::properties::FloatProperty *resolution_scale_;
+    rviz_common::properties::FloatProperty *current_resolution_;
+    rviz_common::properties::FloatProperty *training_loss_property_;
+    rviz_common::properties::IntProperty *epoch_property_;
+    rviz_common::properties::StringProperty *model_name_property_;
+    rviz_common::properties::EnumProperty *render_mode_property_;
+    rviz_common::properties::EnumProperty *depth_mode_property_;
 
     bool dragging_;
+    GoalHandleRender::SharedPtr current_goal_handle_;
   };
 
 }

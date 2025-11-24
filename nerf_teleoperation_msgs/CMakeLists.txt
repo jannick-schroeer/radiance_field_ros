@@ -1,34 +1,23 @@
-# Minimum cmake version
-cmake_minimum_required(VERSION 2.8.3)
-
-# Create the project
+cmake_minimum_required(VERSION 3.8)
 project(nerf_teleoperation_msgs)
 
-# 
-find_package(catkin REQUIRED COMPONENTS
-    message_generation
-    std_msgs
-    geometry_msgs
-    sensor_msgs
-    actionlib_msgs
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# find dependencies
+find_package(ament_cmake REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(action_msgs REQUIRED)
+
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "action/NerfRenderRequest.action"
+  DEPENDENCIES std_msgs geometry_msgs sensor_msgs action_msgs
 )
 
-add_action_files(
-    DIRECTORY action
-    FILES
-    NerfRenderRequest.action
-)
+ament_export_dependencies(rosidl_default_runtime)
 
-generate_messages(
-    DEPENDENCIES
-    std_msgs
-    geometry_msgs
-    sensor_msgs
-    actionlib_msgs
-)
-
-catkin_package(
-    CATKIN_DEPENDS 
-    geometry_msgs
-    sensor_msgs
-)
+ament_package()

@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
-
-<package format="2">
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
   <name>nerf_view_controller</name>
   <version>0.1.0</version>
   <description>RViz plugin for NeRF/3DGS rendering</description>
@@ -9,20 +9,25 @@
   <author email="mwilder@ethz.ch">Maximum Wilder-Smith</author>
   <maintainer email="mwilder@ethz.ch">Maximum Wilder-Smith</maintainer>
 
-  <buildtool_depend>catkin</buildtool_depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <build_depend>qtbase5-dev</build_depend>
-  
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
   <depend>std_msgs</depend>
-  <depend>message_generation</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
-  <depend>actionlib_msgs</depend>
-  <depend>jsk_rviz_plugins</depend>
   <depend>nerf_teleoperation_msgs</depend>
-  <depend>rviz</depend>
+  <depend>rviz_common</depend>
+  <depend>rviz_rendering</depend>
+  <depend>rviz_default_plugins</depend>
+  <depend>pluginlib</depend>
+  <depend>qtbase5-dev</depend>
+  <depend>cv_bridge</depend>
+  <depend>image_transport</depend>
+  <depend>tf2_ros</depend>
 
   <export>
+    <build_type>ament_cmake</build_type>
     <rviz plugin="${prefix}/plugin_description.xml"/>
   </export>
 
