@@ -1,18 +1,15 @@
-from typing import Union
-
-import torch
+import json
+from pathlib import Path
 from typing_extensions import Literal
 
+import cv2
+import rclpy
+import torch
 from nerfstudio.data.dataparsers.base_dataparser import DataparserOutputs
 from nerfstudio.data.datasets.base_dataset import InputDataset
-import rclpy
-from tf2_ros import Buffer, TransformListener
-from pathlib import Path
-import os
-import json
-import cv2
 from nerfstudio.utils.rich_utils import CONSOLE
 from rich.progress import track
+from tf2_ros import Buffer, TransformListener
 
 
 class ROSDataset(InputDataset):

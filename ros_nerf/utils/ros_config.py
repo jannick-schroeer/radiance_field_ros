@@ -6,16 +6,17 @@ Helper file to manage the configuration of the ROS nodes, both saver and runner.
 This creates and manages sensors as well as the execution parameters.
 """
 
-from typing_extensions import Annotated
-from pathlib import Path
-from dataclasses import dataclass
-import tyro
-from tyro.conf import Suppress
-import yaml
-from rich.pretty import pprint
-from nerfstudio.utils.rich_utils import CONSOLE
 import warnings
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Union, Tuple
+from typing_extensions import Annotated
+
+import tyro
+import yaml
+from nerfstudio.utils.rich_utils import CONSOLE
+from rich.pretty import pprint
+from tyro.conf import Suppress
 
 # Supress warnings from tyro
 warnings.filterwarnings("ignore", category=UserWarning)

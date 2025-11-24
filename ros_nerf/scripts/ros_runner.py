@@ -7,9 +7,8 @@ Runs with ns-ros <method> <config> to start the node.
 """
 
 import functools
-import logging
+import os
 import random
-import signal
 import sys
 import time
 import traceback
@@ -18,45 +17,42 @@ from enum import Enum
 from pathlib import Path
 from threading import Lock
 from typing import OrderedDict
-import os
+from typing_extensions import Annotated
 
 import cv2
 import numpy as np
 import rclpy
-from rclpy.node import Node
-from rclpy.action import ActionServer
-from rclpy.qos import QoSProfile
-from rclpy.executors import MultiThreadedExecutor
-from rclpy.parameter import Parameter
-from rclpy.time import Time
-from rclpy.logging import LoggingSeverity
-from rclpy.callback_groups import ReentrantCallbackGroup
-from tf2_ros import Buffer, TransformListener
 import torch
 import tyro
-from ros2_numpy import numpify, msgify
 from nerfstudio.cameras.cameras import Cameras, CameraType
-from nerfstudio.scripts.exporter import ExportGaussianSplat
+from nerfstudio.configs.method_configs import all_methods, all_descriptions
 from nerfstudio.data.datamanagers.base_datamanager import VanillaDataManager
 from nerfstudio.data.datamanagers.full_images_datamanager import \
     FullImageDatamanager
 from nerfstudio.data.datamanagers.parallel_datamanager import \
     ParallelDataManager
-from nerfstudio.configs.method_configs import all_methods, all_descriptions
 from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.engine.callbacks import (TrainingCallback,
                                          TrainingCallbackLocation)
+from nerfstudio.scripts.exporter import ExportGaussianSplat
 from nerfstudio.utils import profiler
 from nerfstudio.utils.rich_utils import CONSOLE
-
+from rclpy.action import ActionServer
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.logging import LoggingSeverity
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import QoSProfile
+from rclpy.time import Time
 from rich.logging import RichHandler
 from rich.progress import (BarColumn, MofNCompleteColumn, Progress, TextColumn,
                            TimeRemainingColumn)
-
+from ros2_numpy import numpify, msgify
 from sensor_msgs.msg import CompressedImage, Image, PointCloud2, PointField
 from std_msgs.msg import Float32, UInt16
 from std_srvs.srv import Empty, SetBool
-from typing_extensions import Annotated
+from tf2_ros import Buffer, TransformListener
 
 try:
     from nerf_teleoperation_msgs.action import NerfRenderRequest

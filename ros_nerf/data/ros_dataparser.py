@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from typing import Type
 
 import torch
-
 from nerfstudio.cameras.cameras import Cameras, CameraType
 from nerfstudio.data.dataparsers.base_dataparser import (
     DataParser,
@@ -19,11 +18,10 @@ from nerfstudio.data.dataparsers.base_dataparser import (
     DataparserOutputs,
 )
 from nerfstudio.data.scene_box import SceneBox
-
-from ros_nerf.utils.sensor import Sensor
-from ros_nerf.utils.ros_config import ROSConfig
-
 from nerfstudio.utils.rich_utils import CONSOLE
+
+from ros_nerf.utils.ros_config import ROSConfig
+from ros_nerf.utils.sensor import Sensor
 
 
 @dataclass
