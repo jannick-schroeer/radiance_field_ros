@@ -43,15 +43,20 @@ Next you need to link this package to NerfStudio. If NerfStudio is already insta
 If NerfStudio is not already installed, you can install it with the following commands:
 
 ```bash
-conda create --name nerfstudio -y python=3.10
-conda activate nerfstudio
-pip install --upgrade pip
+# Create and activate conda environment
+conda create --name nerfstudio_ros -y python=3.12.3
+conda activate nerfstudio_ros
+python -m pip install --upgrade pip
 
-conda install pytorch==2.1.2 torchvision==0.16.2 pytorch-cuda=11.8 -c pytorch -c nvidia
+# Install PyTorch with CUDA 11.8 support
+pip install torch==2.6.0+cu118 torchvision==0.21.0+cu118 --extra-index-url https://download.pytorch.org/whl/cu118
 conda install -c "nvidia/label/cuda-11.8.0" cuda-toolkit
 
 # This may take a while to build
-pip install ninja git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch
+pip install ninja
+python -m pip install --no-build-isolation "git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch"
+
+pip install nerfstudio==1.1.3
 
 # Install ROS2-specific Python packages
 pip install transforms3d ros2_numpy
